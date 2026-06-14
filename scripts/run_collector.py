@@ -5,6 +5,7 @@
   python scripts/run_collector.py --source university # 只采集大学
   python scripts/run_collector.py --source ranking    # 只采集排名
   python scripts/run_collector.py --source major      # 只采集专业
+  python scripts/run_collector.py --source employment # 只采集就业数据
 """
 import sys
 import os
@@ -19,6 +20,7 @@ COLLECTORS = {
     "university": "src.collectors.university_collector",
     "major": "src.collectors.major_collector",
     "ranking": "src.collectors.ranking_collector",
+    "employment": "src.collectors.employment_collector",
 }
 
 
@@ -41,7 +43,7 @@ def run_collector(name: str) -> dict:
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Run data collectors")
-    parser.add_argument("--source", choices=["all", "university", "major", "ranking"],
+    parser.add_argument("--source", choices=["all", "university", "major", "ranking", "employment"],
                        default="all", help="采集器名称")
     args = parser.parse_args()
 

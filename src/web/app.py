@@ -20,8 +20,8 @@ st.caption("数据驱动的高考志愿规划 · 数据来源：教育部 API + 
 
 session = get_session()
 
-tab_stats, tab_universities, tab_majors, tab_rankings = st.tabs([
-    "📊 总览", "🏫 大学查询", "📚 专业查询", "🏆 排名"
+tab_stats, tab_universities, tab_majors, tab_rankings, tab_employment = st.tabs([
+    "📊 总览", "🏫 大学查询", "📚 专业查询", "🏆 排名", "💼 就业分析"
 ])
 
 with tab_stats:
@@ -199,5 +199,113 @@ with tab_rankings:
         with col_rp2:
             prov_dist = rank_df["省份"].value_counts().head(10)
             st.bar_chart(prov_dist)
+
+with tab_employment:
+    st.subheader("💼 就业数据分析")
+
+    has_data = session.execute(text("SELECT COUNT(*) FROM employments")).scalar() > 0
+    if not has_data:
+        st.warning("暂无就业数据，请先运行 `python scripts/run_collector.py --source employment`")
+    else:
+        emp_year = session.execute(text("SELECT MAX(year) FROM employments")).scalar()
+        emp_unis = session.execute(text("SELECT COUNT(DISTINCT university_id) FROM employments")).scalar()
+        emp_majors = session.execute(text("SELECT COUNT(DISTINCT major_code) FROM employments")).scalar()
+        st.caption(f"数据年份: {emp_year} 届 | 覆盖 {emp_unis} 所大学 | {emp_majors} 个专业")
+
+        st.subheader("🔍 US-1: 按专业查就业排名")
+        col_e1, col_e2 = st.columns([1, 2])
+        with col_e1:
+            all_emp_majors = [r[0] for r in session.execute(
+                text("SELECT DISTINCT m.name FROM employments e JOIN majors m ON e.major_code = m.code ORDER BY m.name")
+            ).fetchall()]
+            emp_major = st.selectbox("选择专业", all_emp_majors)
+            emp_levels = st.multiselect("筛选大学层次", ["985", "211", "double_first_class"], default=["985"])
+        with col_e2:
+            if emp_major:
+                us1_query = """
+                    SELECT u.name, u.level, u.city,
+                           e.employment_rate, e.avg_salary, e.postgraduate_rate, e.abroad_rate, e.total_graduates
+                    FROM employments e
+                    JOIN universities u ON e.university_id = u.id
+                    JOIN majors m ON e.major_code = m.code
+                    WHERE m.name = :major AND e.year = :year
+                """
+                us1_params = {"major": emp_major, "year": emp_year}
+                if emp_levels:
+                    lvls = ",".join([f":lv_{i}" for i in range(len(emp_levels))])
+                    us1_query += f" AND u.level IN ({lvls})"
+                    for i, lv in enumerate(emp_levels):
+                        us1_params[f"lv_{i}"] = lv
+                us1_query += " ORDER BY e.employment_rate DESC NULLS LAST"
+
+                us1_result = session.execute(text(us1_query), us1_params).fetchall()
+                if us1_result:
+                    us1_df = pd.DataFrame(us1_result, columns=["大学", "层次", "城市", "就业率%", "月薪(元)", "考研率%", "出国率%", "毕业人数"])
+                    st.dataframe(us1_df, width="stretch", hide_index=True)
+                else:
+                    st.info("该专业暂无就业数据")
+
+        st.subheader("📍 US-2: 按地区查专业就业")
+        col_r1, col_r2, col_r3 = st.columns(3)
+        with col_r1:
+            emp_provinces = st.multiselect("省份", all_provinces, key="emp_prov")
+        with col_r2:
+            all_cats = [r[0] for r in session.execute(text("SELECT name FROM discipline_categories ORDER BY code")).fetchall()]
+            emp_cat = st.selectbox("学科门类", ["全部"] + all_cats, key="emp_cat")
+        with col_r3:
+            sort_by = st.radio("排序", ["就业率", "薪资"], horizontal=True)
+
+        us2_query = """
+            SELECT u.name, u.level, u.city, m.name AS major,
+                   e.employment_rate, e.avg_salary, e.total_graduates
+            FROM employments e
+            JOIN universities u ON e.university_id = u.id
+            JOIN majors m ON e.major_code = m.code
+            WHERE e.year = :year
+        """
+        us2_params = {"year": emp_year}
+        if emp_provinces:
+            pvs = ",".join([f":pv_{i}" for i in range(len(emp_provinces))])
+            us2_query += f" AND u.province IN ({pvs})"
+            for i, pv in enumerate(emp_provinces):
+                us2_params[f"pv_{i}"] = pv
+        if emp_cat != "全部":
+            us2_query += " AND m.category_code = (SELECT code FROM discipline_categories WHERE name = :cat)"
+            us2_params["cat"] = emp_cat
+        order_col = "e.employment_rate DESC" if sort_by == "就业率" else "e.avg_salary DESC"
+        us2_query += f" ORDER BY {order_col} NULLS LAST LIMIT 30"
+
+        us2_result = session.execute(text(us2_query), us2_params).fetchall()
+        if us2_result:
+            us2_df = pd.DataFrame(us2_result, columns=["大学", "层次", "城市", "专业", "就业率%", "月薪(元)", "毕业人数"])
+            st.dataframe(us2_df, width="stretch", hide_index=True)
+        else:
+            st.info("筛选条件无匹配数据")
+
+        st.subheader("🎓 US-0a: 考研导向 vs 就业导向")
+        col_g1, col_g2 = st.columns(2)
+        with col_g1:
+            st.markdown("**考研率 Top 10（适合深造）**")
+            pg_result = session.execute(text(
+                "SELECT u.name, m.name, e.postgraduate_rate, e.employment_rate "
+                "FROM employments e JOIN universities u ON e.university_id=u.id "
+                "JOIN majors m ON e.major_code=m.code "
+                "WHERE e.year = :year AND e.postgraduate_rate IS NOT NULL "
+                "ORDER BY e.postgraduate_rate DESC LIMIT 10"
+            ), {"year": emp_year}).fetchall()
+            pg_df = pd.DataFrame(pg_result, columns=["大学", "专业", "考研率%", "就业率%"])
+            st.dataframe(pg_df, width="stretch", hide_index=True)
+
+        with col_g2:
+            st.markdown("**本科就业率 Top 10（适合直接工作）**")
+            je_result = session.execute(text(
+                "SELECT u.name, m.name, e.employment_rate, e.avg_salary "
+                "FROM employments e JOIN universities u ON e.university_id=u.id "
+                "JOIN majors m ON e.major_code=m.code "
+                "WHERE e.year = :year "
+                "ORDER BY (e.employment_rate - COALESCE(e.postgraduate_rate, 0)) DESC LIMIT 10"
+            ), {"year": emp_year}).fetchall()
+            je_df = pd.DataFrame(je_result, columns=["大学", "专业", "就业率%", "月薪(元)"])
+            st.dataframe(je_df, width="stretch", hide_index=True)
 
 session.close()
